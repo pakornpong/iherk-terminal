@@ -1,0 +1,236 @@
+import SwiftUI
+import AppKit
+import SwiftTerm
+
+@MainActor
+final class SessionController: NSObject, ObservableObject, LocalProcessTerminalViewDelegate, Identifiable {
+    enum Status: Equatable {
+        case idle
+        case connecting
+        case connected
+        case exited(Int32?)
+    }
+
+    let id: UUID
+    let connectionID: UUID
+    let openedAt: Date = Date()
+
+    @Published private(set) var status: Status = .idle
+    @Published private(set) var sessionID: UUID = UUID()
+    private(set) var terminalView: DropAwareTerminalView
+
+    /// If set, this command is sent to the shell after connect instead of the
+    /// connection's `startupCommand`. `nil` means fall back to the connection.
+    var overrideStartupCommand: String?
+
+    /// Called when a payload is dropped on this session's terminal.
+    /// Signature: `(payload, dropPointInView, viewSize)`.
+    var onPaneDrop: ((String, CGPoint, CGSize) -> Void)?
+
+    /// Called continuously during drag hover; nil point means drag left.
+    /// Signature: `(hoverPointOrNil, viewSize)`.
+    var onPaneDragHover: ((CGPoint?, CGSize) -> Void)?
+
+    init(id: UUID = UUID(), connectionID: UUID) {
+        self.id = id
+        self.connectionID = connectionID
+        self.terminalView = DropAwareTerminalView(frame: .zero)
+        super.init()
+        self.terminalView.processDelegate = self
+        hookTerminalCallbacks()
+    }
+
+    /// Build the (executable, args) pair to spawn for a given connection.
+    /// SSH connections shell out to `/usr/bin/ssh`; local connections invoke
+    /// the user's `$SHELL` (falling back to `/bin/zsh`).
+    static func command(for c: Connection) -> (String, [String]) {
+        switch c.kind {
+        case .ssh:
+            var args: [String] = ["-p", String(c.port)]
+            let identity = (c.identityFile as NSString).expandingTildeInPath
+            if !c.identityFile.isEmpty {
+                args.append(contentsOf: ["-i", identity])
+            }
+            let extras = c.extraArgs.trimmingCharacters(in: .whitespaces)
+            if !extras.isEmpty {
+                args.append(contentsOf: extras.split(whereSeparator: \.isWhitespace).map(String.init))
+            }
+            args.append("\(c.username)@\(c.host)")
+            return ("/usr/bin/ssh", args)
+
+        case .local:
+            let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+            let extras = c.extraArgs.trimmingCharacters(in: .whitespaces)
+            let args: [String] = extras.isEmpty
+                ? ["-il"]
+                : extras.split(whereSeparator: \.isWhitespace).map(String.init)
+            return (shell, args)
+        }
+    }
+
+    private func hookTerminalCallbacks() {
+        terminalView.onDropPayload = { [weak self] payload, point, size in
+            let cg = CGPoint(x: point.x, y: point.y)
+            let sz = CGSize(width: size.width, height: size.height)
+            NSLog("iherk[ctrl]: got drop payload=\(payload) onPaneDrop=\(self?.onPaneDrop != nil ? "SET" : "NIL")")
+            Task { @MainActor in self?.onPaneDrop?(payload, cg, sz) }
+        }
+        terminalView.onDragHover = { [weak self] point, size in
+            let cg = point.map { CGPoint(x: $0.x, y: $0.y) }
+            let sz = CGSize(width: size.width, height: size.height)
+            Task { @MainActor in self?.onPaneDragHover?(cg, sz) }
+        }
+    }
+
+    func connect(_ c: Connection) {
+        switch status {
+        case .connecting, .connected: return
+        default: break
+        }
+
+        // Fresh view per session — sidesteps LocalProcess reuse edge cases.
+        let fresh = DropAwareTerminalView(frame: .zero)
+        fresh.processDelegate = self
+        terminalView = fresh
+        hookTerminalCallbacks()
+        sessionID = UUID()
+
+        let (executable, args) = SessionController.command(for: c)
+
+        var env = ProcessInfo.processInfo.environment
+        env["TERM"] = "xterm-256color"
+        env["LANG"] = env["LANG"] ?? "en_US.UTF-8"
+        env["LC_ALL"] = env["LC_ALL"] ?? "en_US.UTF-8"
+        let envArray = env.map { "\($0.key)=\($0.value)" }
+
+        status = .connecting
+        fresh.startProcess(
+            executable: executable,
+            args: args,
+            environment: envArray
+        )
+        status = .connected
+
+        // Send startup command after a small delay so ssh has time to
+        // authenticate and open the shell. Runs on the main queue; if the
+        // controller is torn down before firing, [weak self] skips it.
+        let command = (overrideStartupCommand ?? c.startupCommand)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !command.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, self.status == .connected else { return }
+                let payload = command + "\n"
+                let bytes = Array(payload.utf8)
+                self.terminalView.process.send(data: bytes[...])
+            }
+        }
+    }
+
+    func disconnect() {
+        guard status == .connecting || status == .connected else { return }
+        terminalView.terminate()
+        // LocalProcess.terminate() cancels its own DispatchSource childMonitor,
+        // so the delegate `processTerminated` never fires for a user-initiated
+        // disconnect. Transition explicitly.
+        status = .exited(nil)
+    }
+
+    // MARK: LocalProcessTerminalViewDelegate
+
+    nonisolated func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
+
+    nonisolated func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
+        Task { @MainActor in source.window?.title = title }
+    }
+
+    nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+
+    nonisolated func processTerminated(source: TerminalView, exitCode: Int32?) {
+        Task { @MainActor in self.status = .exited(exitCode) }
+    }
+}
+
+struct TerminalHost: View {
+    @ObservedObject var controller: SessionController
+    @EnvironmentObject var connections: ConnectionStore
+
+    private var connection: Connection? {
+        connections.connections.first { $0.id == controller.connectionID }
+    }
+
+    var body: some View {
+        ZStack {
+            TerminalRepresentable(view: controller.terminalView)
+                .id(controller.sessionID)
+                .background(Color.black)
+
+            switch controller.status {
+            case .idle:
+                overlay(icon: "terminal", title: "Not Connected") {
+                    if let c = connection {
+                        Button {
+                            controller.connect(c)
+                        } label: {
+                            Label("Connect", systemImage: "play.fill")
+                                .padding(.horizontal, 8)
+                        }
+                        .keyboardShortcut(.defaultAction)
+                        .controlSize(.large)
+                    }
+                }
+            case .connecting:
+                overlay(icon: "network", title: "Connecting…") {
+                    ProgressView().controlSize(.small)
+                }
+            case .exited(let code):
+                overlay(icon: "xmark.circle", title: "Disconnected") {
+                    if let code, code != 0 {
+                        Text("Exit code: \(code)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let c = connection {
+                        Button {
+                            controller.connect(c)
+                        } label: {
+                            Label("Reconnect", systemImage: "arrow.clockwise")
+                                .padding(.horizontal, 8)
+                        }
+                        .keyboardShortcut(.defaultAction)
+                        .controlSize(.large)
+                    }
+                }
+            case .connected:
+                EmptyView()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func overlay<C: View>(
+        icon: String,
+        title: String,
+        @ViewBuilder content: () -> C
+    ) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 44))
+                .foregroundStyle(.tint)
+            Text(title).font(.title3).bold()
+            if let c = connection {
+                Text("\(c.username)@\(c.host):\(c.port)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            content()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.ultraThinMaterial)
+    }
+}
+
+private struct TerminalRepresentable: NSViewRepresentable {
+    let view: LocalProcessTerminalView
+    func makeNSView(context: Context) -> LocalProcessTerminalView { view }
+    func updateNSView(_ nsView: LocalProcessTerminalView, context: Context) {}
+}
