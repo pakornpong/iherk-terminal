@@ -75,11 +75,37 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
             NSLog("iherk[ctrl]: got drop payload=\(payload) onPaneDrop=\(self?.onPaneDrop != nil ? "SET" : "NIL")")
             Task { @MainActor in self?.onPaneDrop?(payload, cg, sz) }
         }
+        terminalView.onDropFiles = { [weak self] urls in
+            Task { @MainActor in self?.insertFilePaths(urls) }
+        }
         terminalView.onDragHover = { [weak self] point, size in
             let cg = point.map { CGPoint(x: $0.x, y: $0.y) }
             let sz = CGSize(width: size.width, height: size.height)
             Task { @MainActor in self?.onPaneDragHover?(cg, sz) }
         }
+    }
+
+    /// Type the dropped files' paths at the shell prompt (shell-quoted,
+    /// space separated, with a trailing space) — same behaviour as
+    /// Terminal.app and iTerm2. Nothing is executed; the user still hits
+    /// Return themselves.
+    private func insertFilePaths(_ urls: [URL]) {
+        guard status == .connected else { return }
+        let text = urls.map { Self.shellQuote($0.path) }.joined(separator: " ") + " "
+        let bytes = Array(text.utf8)
+        terminalView.process.send(data: bytes[...])
+    }
+
+    /// Wrap a path in single quotes unless it is made purely of characters no
+    /// shell treats specially. Embedded single quotes are closed, escaped and
+    /// reopened (`it's` -> `'it'\''s'`).
+    static func shellQuote(_ path: String) -> String {
+        let safe = CharacterSet(charactersIn:
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+/@:,=")
+        if !path.isEmpty, path.unicodeScalars.allSatisfy({ safe.contains($0) }) {
+            return path
+        }
+        return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     func connect(_ c: Connection) {
@@ -107,7 +133,8 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
         fresh.startProcess(
             executable: executable,
             args: args,
-            environment: envArray
+            environment: envArray,
+            currentDirectory: c.kind == .local ? NSHomeDirectory() : nil
         )
         status = .connected
 

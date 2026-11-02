@@ -125,6 +125,7 @@ private struct SnippetRow: View {
     let onDelete: () -> Void
 
     @State private var hovering = false
+    @State private var justSent = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -139,13 +140,19 @@ private struct SnippetRow: View {
                     .truncationMode(.tail)
             }
             Spacer(minLength: 4)
-            if hovering {
-                Button(action: onSend) {
-                    Image(systemName: "paperplane.fill")
+            if hovering || justSent {
+                Button(action: send) {
+                    Image(systemName: justSent ? "checkmark" : "paperplane.fill")
                         .font(.system(size: 10, weight: .semibold))
                         .padding(4)
-                        .background(Circle().fill(Color.accentColor.opacity(0.2)))
-                        .foregroundStyle(Color.accentColor)
+                        .background(
+                            Circle().fill(
+                                justSent
+                                    ? Color.accentColor.opacity(0.85)
+                                    : Color.accentColor.opacity(0.2)
+                            )
+                        )
+                        .foregroundStyle(justSent ? Color.white : Color.accentColor)
                 }
                 .buttonStyle(.plain)
                 .help("Send to focused pane")
@@ -156,18 +163,33 @@ private struct SnippetRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(hovering ? Color.gray.opacity(0.18) : Color.clear)
+                .fill(background)
         )
+        .scaleEffect(justSent ? 0.98 : 1.0)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .onTapGesture(count: 2) { onSend() }
+        .onTapGesture(count: 2) { send() }
         .contextMenu {
-            Button("Send to Focused Pane") { onSend() }
+            Button("Send to Focused Pane") { send() }
             Divider()
             Button("Edit…") { onEdit() }
             Button("Delete", role: .destructive) { onDelete() }
         }
         .help(snippet.command)
+    }
+
+    private var background: Color {
+        if justSent { return Color.accentColor.opacity(0.28) }
+        if hovering { return Color.gray.opacity(0.18) }
+        return Color.clear
+    }
+
+    private func send() {
+        onSend()
+        withAnimation(.easeIn(duration: 0.12)) { justSent = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+            withAnimation(.easeOut(duration: 0.25)) { justSent = false }
+        }
     }
 }
 

@@ -88,6 +88,40 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .splitVertical)) { _ in
             splitFocused(axis: .vertical)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .toggleSnippets)) { _ in
+            showingSnippets.toggle()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .newLocalTerminal)) { _ in
+            openLocalTerminal()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .clearTerminal)) { _ in
+            clearFocusedTerminal()
+        }
+    }
+
+    private func openLocalTerminal() {
+        // Reuse the first existing local connection; otherwise auto-create one
+        // so every ⌘L press opens a new tab rather than piling up templates.
+        let local: Connection
+        if let existing = store.connections.first(where: { $0.kind == .local }) {
+            local = existing
+        } else {
+            let c = Connection(name: "Local Shell", kind: .local)
+            store.add(c)
+            local = c
+        }
+        openNewTab(from: local)
+    }
+
+    private func clearFocusedTerminal() {
+        guard let tabID = selectedTab,
+              let tab = sessions.tab(id: tabID),
+              let controller = sessions.controller(for: tab.focusedSessionID)
+        else { return }
+        // Ctrl+L (form feed) — interactive shells bind this to clear-screen
+        // and redraw the prompt cleanly, without confusing shell cursor state.
+        let bytes: [UInt8] = [0x0C]
+        controller.terminalView.process.send(data: bytes[...])
     }
 
     // MARK: Sidebar
@@ -155,10 +189,7 @@ struct ContentView: View {
                     Button("New Local Terminal…") { newLocalConnection = true }
                 } label: {
                     Label("New", systemImage: "plus")
-                } primaryAction: {
-                    showingNew = true
                 }
-                .menuStyle(.button)
                 .help("New Connection")
             }
         }

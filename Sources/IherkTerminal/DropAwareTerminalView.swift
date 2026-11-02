@@ -8,6 +8,8 @@ import SwiftTerm
 final class DropAwareTerminalView: LocalProcessTerminalView {
     var onDropPayload: ((String, NSPoint, NSSize) -> Void)?
     var onDragHover: ((NSPoint?, NSSize) -> Void)?
+    /// Called when files are dropped from Finder (or any file-URL source).
+    var onDropFiles: (([URL]) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -21,6 +23,9 @@ final class DropAwareTerminalView: LocalProcessTerminalView {
 
     private func commonSetup() {
         registerForDraggedTypes([
+            .fileURL,
+            .URL,
+            NSPasteboard.PasteboardType("NSFilenamesPboardType"),
             .string,
             NSPasteboard.PasteboardType("public.utf8-plain-text"),
             NSPasteboard.PasteboardType("public.plain-text"),
@@ -38,13 +43,30 @@ final class DropAwareTerminalView: LocalProcessTerminalView {
         return NSPoint(x: local.x, y: bounds.height - local.y)
     }
 
+    /// File URLs carried by a drag, if any. Finder drags expose
+    /// `public.file-url` rather than plain text, so they need their own path.
+    private func fileURLs(from sender: NSDraggingInfo) -> [URL] {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        guard let urls = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: options
+        ) as? [URL], !urls.isEmpty else { return [] }
+        return urls
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        onDragHover?(flippedPoint(from: sender), bounds.size)
+        // A file drag inserts a path; it never splits the pane, so skip the
+        // quadrant hover highlight for it.
+        if fileURLs(from: sender).isEmpty {
+            onDragHover?(flippedPoint(from: sender), bounds.size)
+        }
         return .copy
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        onDragHover?(flippedPoint(from: sender), bounds.size)
+        if fileURLs(from: sender).isEmpty {
+            onDragHover?(flippedPoint(from: sender), bounds.size)
+        }
         return .copy
     }
 
@@ -58,6 +80,13 @@ final class DropAwareTerminalView: LocalProcessTerminalView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         onDragHover?(nil, bounds.size)
+
+        let urls = fileURLs(from: sender)
+        if !urls.isEmpty {
+            onDropFiles?(urls)
+            return true
+        }
+
         let pb = sender.draggingPasteboard
         let payload =
             pb.string(forType: .string) ??

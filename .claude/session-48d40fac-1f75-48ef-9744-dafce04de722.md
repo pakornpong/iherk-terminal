@@ -1,5 +1,5 @@
 # Claude Session 48d40fac-1f75-48ef-9744-dafce04de722
-Date: Wed Aug  5 09:36:17 +07 2026
+Date: Tue Sep  1 08:42:02 +07 2026
 
 ## Final Commands
 
@@ -138,6 +138,13 @@ rm -f ~/Library/Application\ Support/iherk-terminal/connections.json
 swift build 2>&1 | grep -E "(error:|warning:.*TerminalHost|Build complete)" | tail -20
 swift build 2>&1 | grep -E "(error:|Build complete)" | tail -10
 swift build 2>&1 | grep -E "(error:|Build complete)" | tail -30
+mkdir -p /Users/dev3/Documents/IHERK/iherk-terminal/Sources/IherkTerminal/Resources
+osascript -e 'the clipboard as «class PNGf»' 2>&1 | head -5 || true
+sips -g pixelWidth -g pixelHeight "/Users/dev3/Desktop/Gemini_Generated_Image_pc6trrpc6trrpc6t.png" 2>&1 | tail -5
+cp "/Users/dev3/Desktop/Gemini_Generated_Image_pc6trrpc6trrpc6t.png" /Users/dev3/Documents/IHERK/iherk-terminal/Sources/IherkTerminal/Resources/AppIcon.png
+swift build 2>&1 | grep -E "(error:|Build complete)" | tail -5
+chmod +x /Users/dev3/Documents/IHERK/iherk-terminal/build-app.sh
+./build-app.sh 2>&1 | tail -40
 ```
 
 
@@ -1462,3 +1469,281 @@ Build ผ่าน
 
 **ทุก feature ทำงานได้เหมือน SSH:**
 - Split / duplicate / save layout / startup command / snippet send / drag reorder ทั้งหมด work กับ local session เพราะใช้ pipeline `LocalProcessTerminalView` เดียวกัน
+
+## USER
+
+local terminal default path ~
+
+## ASSISTANT
+
+Add shortcut config next. Model + settings window.
+
+## ASSISTANT
+
+Wire the shortcut store into commands and add a Settings scene:
+
+## ASSISTANT
+
+Wire the Toggle Snippets notification in ContentView:
+
+## ASSISTANT
+
+Build ผ่าน
+
+**Local terminal:**
+- เพิ่ม `currentDirectory: NSHomeDirectory()` ใน `startProcess` เฉพาะ local → เปิดที่ `~` เสมอ
+
+**Shortcut config (settings window):**
+
+**Model** — `KeyBinding` (key + cmd/shift/opt/ctrl) + `ShortcutStore` เก็บ 5 shortcut:
+- New Connection (default `⌘N`)
+- Close Pane (`⌘W`)
+- Split Right (`⌘D`)
+- Split Down (`⌘⇧D`)
+- Toggle Snippets (`⌘⇧S`)
+
+**Persistence:** `~/Library/Application Support/iherk-terminal/shortcuts.json`
+
+**UI — เปิด Settings ด้วย `⌘,`:**
+- Tab "Shortcuts" — Form มี 5 row:
+  - ช่อง TextField รับ format `cmd+shift+t`, `cmd+w`, `opt+d` ฯลฯ
+  - Enter = commit; parse ผิด → ตัวหนังสือแดง
+  - แสดง preview สัญลักษณ์ `⌘⇧T` ทางขวา
+- ปุ่ม **Reset to Defaults**
+
+**Commands ใน menu:**
+- อ่าน `shortcuts.xxx.keyEquivalent / .modifiers` แบบ dynamic
+- เปลี่ยนใน Settings → menu ปรับตามทันที (SwiftUI Commands rebind key equiv เมื่อ @Published เปลี่ยน)
+- เพิ่ม menu **Toggle Snippets** พร้อม shortcut สั่งเปิด/ปิด inspector
+
+## USER
+
+change logo app
+
+## ASSISTANT
+
+Need a resource file present for `Bundle.module` to be generated. Let me create a placeholder pointing to where the user should drop the PNG:
+
+## ASSISTANT
+
+Build ผ่าน
+
+**วิธีใช้:**
+
+1. **Save รูป logo ที่คุณส่งมาเป็น PNG** (ขนาด 1024×1024 ดีสุด) ที่:
+   ```
+   /Users/dev3/Documents/IHERK/iherk-terminal/Sources/IherkTerminal/Resources/AppIcon.png
+   ```
+   (ตอนนี้ folder Resources มีแค่ README.txt วางไฟล์ AppIcon.png ลงไปข้างๆ)
+
+2. Rebuild + rerun:
+   ```bash
+   swift run IherkTerminal
+   ```
+
+3. Dock icon จะเปลี่ยนเป็น logo ใหม่ทันที (คงอยู่จนกว่า app จะปิด)
+
+**Mechanism:** `AppDelegate.applicationDidFinishLaunching` โหลด `Bundle.module.url(forResource: "AppIcon", withExtension: "png")` แล้ว set `NSApp.applicationIconImage`
+
+**หมายเหตุ:** เพราะ `swift run` build เป็น binary เปล่าไม่ใช่ .app bundle — icon นี้เห็นแค่ตอน app กำลังรัน (Dock icon) ไม่ติดตัวเมื่อจะเอาไปโชว์ใน Finder / Applications ถ้าอยาก package เป็น .app bundle ต้อง Xcode project แยก (ยัง scope เดิมของ SwiftPM)
+
+## USER
+
+save the logo and rebuild
+
+## ASSISTANT
+
+ผมเข้าถึงไฟล์รูปที่คุณ paste มาไม่ได้ (Claude Code เห็นภาพแต่ดึงเป็นไฟล์ไม่ได้ ไม่มีใน clipboard/cache) — ต้อง save ด้วยตัวเอง:
+
+**บันทึกรูปจากช่องแชท:**
+1. คลิกขวารูป logo ในหน้า Claude → **Save Image As…**
+2. บันทึกไปที่:
+   ```
+   /Users/dev3/Documents/IHERK/iherk-terminal/Sources/IherkTerminal/Resources/AppIcon.png
+   ```
+
+3. Verify แล้ว rebuild + rerun ใน terminal:
+
+```bash
+ls -la /Users/dev3/Documents/IHERK/iherk-terminal/Sources/IherkTerminal/Resources/AppIcon.png && cd /Users/dev3/Documents/IHERK/iherk-terminal && swift run IherkTerminal
+```
+
+หรือถ้ารูปอยู่ที่ path อื่น (เช่น Downloads) ใช้:
+
+```bash
+cp ~/Downloads/logo.png /Users/dev3/Documents/IHERK/iherk-terminal/Sources/IherkTerminal/Resources/AppIcon.png && cd /Users/dev3/Documents/IHERK/iherk-terminal && swift build && swift run IherkTerminal
+```
+
+Dock icon จะเปลี่ยนเป็น logo `iherk terminal.dev` ทันทีตอน app launch
+
+## USER
+
+ไม่เปลี่ยน
+
+## ASSISTANT
+
+`AppIcon.png` ยังไม่มีในโฟลเดอร์ ยัง save ไม่ลง ลอง check ว่าคุณ save ไปที่ไหน:
+
+## ASSISTANT
+
+Copy สำเร็จและ bundled แล้ว — `.build/debug/IherkTerminal_IherkTerminal.bundle/AppIcon.png` มีอยู่จริง
+
+Rerun app:
+```bash
+cd /Users/dev3/Documents/IHERK/iherk-terminal && swift run IherkTerminal
+```
+
+Dock icon ควรเปลี่ยนเป็น logo `iherk terminal.dev` ตอน `applicationDidFinishLaunching` วิ่ง ถ้ายังเห็น "exec" ปุ๊บลอง terminate process เก่าก่อน (`⌘Q`) แล้วรันใหม่
+
+## USER
+
+new logo
+
+## ASSISTANT
+
+Copy + rebuild เสร็จ (`542281 bytes` = ไฟล์ใหม่ที่มีมุมมน)
+
+**Rerun ให้เห็นผล:**
+```bash
+cd /Users/dev3/Documents/IHERK/iherk-terminal && swift run IherkTerminal
+```
+
+Terminate process เก่าก่อนถ้ายังรันอยู่ (⌘Q) ไม่งั้น Dock ยังโชว์ icon เดิม
+
+## USER
+
+ทำไมมันใหญ่ กว่าอันอื่น
+
+## ASSISTANT
+
+Build ผ่าน LSP indexer lag เหมือนเดิม
+
+**เหตุ:** logo ที่ save เป็น PNG มุมมนเต็ม 1024×1024 (edge-to-edge) — macOS Dock ไม่ตัดขอบเอง ผลคือ icon ดูใหญ่กว่า Photoshop/apps อื่นที่ทำตาม HIG (มี transparent margin ~10% รอบๆ)
+
+**ที่แก้ (code-side padding):** ก่อน assign `NSApp.applicationIconImage`:
+- สร้าง canvas 1024×1024 ใหม่
+- Draw logo scaled เข้าไปที่ area 824×824 ตรงกลาง (inset 100pt ทุกด้าน)
+- ที่เหลือเป็น transparent margin
+
+ตอนนี้ icon ควรมีขนาด visible เท่ากับ system apps อื่น rerun เห็นผลเลย:
+```bash
+cd /Users/dev3/Documents/IHERK/iherk-terminal && swift run IherkTerminal
+```
+
+## USER
+
+ปุ่มเพิ่มหายไปไหนเอากลับมา
+
+## ASSISTANT
+
+Build ผ่าน
+
+**เหตุ:** `Menu { … } label: { … } primaryAction: { … }` แบบ 3-argument (split button) SwiftUI บาง version render ใน toolbar เป็น text-only หรือหายเงียบ ไม่แสดง `+` icon
+
+**ที่แก้:** ลด `primaryAction:` ออก เหลือ `Menu { … } label: { Label("New", systemImage: "plus") }` — ปุ่ม `+` โผล่ในแถบ toolbar sidebar เหมือนเดิม กดปุ๊บ dropdown ขึ้นให้เลือก **New SSH Connection…** / **New Local Terminal…**
+
+## USER
+
+เพิ่มค้นหาใน terminal
+
+## ASSISTANT
+
+SwiftTerm มี find bar ในตัวอยู่แล้ว (`MacFindBarView`) แค่ต้องส่ง `NSTextFinder.Action` ผ่าน responder chain ให้มัน
+
+## ASSISTANT
+
+Build ผ่าน
+
+**ค้นหาใน terminal:**
+
+**Shortcuts (menu Edit):**
+- **⌘F** = Find… → SwiftTerm's find bar โผล่ที่ด้านล่าง terminal ที่กำลัง focused
+- **⌘G** = Find Next
+- **⌘⇧G** = Find Previous
+- **Esc** = ปิด find bar (SwiftTerm handle เอง)
+
+**Find bar UI (built-in):**
+- ช่อง search + ปุ่ม ↑↓ ไปคำถัดไป
+- Toggle: **Case-sensitive**, **Regex**, **Whole word**
+- แสดง `N of M` matches
+- Highlight ผลลัพธ์บน terminal buffer + auto-scroll ไปที่คำ
+
+**Mechanism:** `TerminalFind.perform(_:)` สร้าง `NSMenuItem` ที่มี `tag = NSTextFinder.Action.rawValue` แล้ว `NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: item)` — SwiftUI ส่งไป first responder ผ่าน responder chain, SwiftTerm's `MacTerminalView.performTextFinderAction(_:)` รับ tag แล้ว dispatch เข้า `showFindBar` / `performFind(next:)` ของมันเอง
+
+Search works ต่อ pane เพราะ terminal ที่ focused คือ first responder ณ ตอนกดคีย์
+
+## USER
+
+add cmd + l = new local terminal
+cmd + k. clear terminal
+
+## ASSISTANT
+
+Build ผ่าน
+
+**⌘L = New Local Terminal:**
+- ถ้ามี local connection อยู่แล้วใน store → เปิด tab ใหม่จากตัวนั้น
+- ถ้ายังไม่มี → auto-create `Connection(name: "Local Shell", kind: .local)` ใส่ store ครั้งเดียว แล้วเปิด tab
+- กด ⌘L ซ้ำๆ = เปิด tab local หลายอัน (ทุกครั้งเป็น session ใหม่ที่ `~`)
+
+**⌘K = Clear Terminal:**
+- ส่ง `0x0C` (Ctrl+L / form feed) เข้า focused pane's shell ผ่าน `LocalProcess.send(data:)`
+- Shell interactive (zsh/bash/fish) binding มาตรฐาน = clear screen + redraw prompt
+- ไม่รบกวน cursor state ของ shell (shell ตัวเดียวที่ redraw ทุกอย่าง)
+
+**Menu Edit ตอนนี้:**
+- Toggle Snippets (⌘⇧S)
+- ─
+- New Local Terminal (⌘L)
+- Clear Terminal (⌘K) — disabled ถ้าไม่มี tab เปิด
+
+## USER
+
+build to .app and to application
+
+## ASSISTANT
+
+**เสร็จ ติดตั้งไปที่ `/Applications/iherk-terminal.app` แล้ว**
+
+**Script `build-app.sh` ทำ:**
+1. `swift build -c release` → optimize binary
+2. สร้าง `.app` bundle structure (`Contents/MacOS/` + `Contents/Resources/` + `Info.plist`)
+3. Copy executable + resource bundles จาก SwiftPM (SwiftTerm shaders, AppIcon.png ฯลฯ)
+4. แปลง `Resources/AppIcon.png` → `.iconset` (10 ขนาด) → `AppIcon.icns` ด้วย `sips` + `iconutil`
+5. Write `Info.plist` (bundle ID `com.iherk.terminal`, macOS 14+, icon reference)
+6. `codesign -s -` ad-hoc sign กัน Gatekeeper บ่น
+7. Kill process เก่าใน `/Applications` (ถ้ามี) แล้ว copy `.app` ทับ
+
+**Launch:**
+```bash
+open /Applications/iherk-terminal.app
+```
+
+หรือดับเบิลคลิกใน Finder / เปิดจาก Launchpad / Spotlight
+
+**Re-build ครั้งต่อไป** — แค่รัน:
+```bash
+./build-app.sh
+```
+
+Icon ตอนนี้จะเห็นใน Finder + Applications + Dock (จาก `.icns`) — ไม่ต้องพึ่ง `NSApp.applicationIconImage` runtime แล้ว (แม้จะยังทำงานคู่ก็ตาม)
+
+## USER
+
+snippen ตอนกดอยากให้มี  fedback ว่ามีการกด
+
+## ASSISTANT
+
+Build ผ่าน
+
+**Feedback ตอนกด snippet — 3 อย่างพร้อมกัน:**
+
+1. **Icon flip** — `paperplane.fill` → `checkmark` เต็มวงกลม accent สีเข้ม, ตัว ✓ ขาว
+2. **Background flash** — row เปลี่ยนพื้นเป็น accent tint (0.28 opacity) ~550ms
+3. **Scale bounce** — scale 0.98 แล้วกลับ 1.0 (subtle press effect)
+
+**Timing:** อนิเมชัน in 120ms → hold 550ms → out 250ms — ให้เห็นชัดแต่ไม่ค้าง
+
+ใช้ได้ทั้ง: double-click ที่ row, คลิกปุ่ม ✈, right-click → Send to Focused Pane
+
+Rerun ผ่าน `./build-app.sh` เพื่ออัพเดต `.app` ใน `/Applications`

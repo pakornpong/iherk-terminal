@@ -16,7 +16,8 @@ let package = Package(
             dependencies: [
                 .product(name: "SwiftTerm", package: "SwiftTerm")
             ],
-            path: "Sources/IherkTerminal"
+            path: "Sources/IherkTerminal",
+            resources: [.process("Resources")]
         )
     ]
 )
