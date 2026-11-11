@@ -19,6 +19,13 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
     @Published private(set) var sessionID: UUID = UUID()
     private(set) var terminalView: DropAwareTerminalView
 
+    /// pid of the shell behind the current pty, or 0 when nothing is running,
+    /// and the device number of that pty. Both are kept separately from
+    /// `terminalView.process` so teardown still knows what to kill after the
+    /// process object (and its master fd) have been torn down.
+    private var shellPID: pid_t = 0
+    private var shellTTY: dev_t = -1
+
     /// If set, this command is sent to the shell after connect instead of the
     /// connection's `startupCommand`. `nil` means fall back to the connection.
     var overrideStartupCommand: String?
@@ -136,6 +143,12 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
             environment: envArray,
             currentDirectory: c.kind == .local ? NSHomeDirectory() : nil
         )
+        // forkpty has already run by the time startProcess returns, so the pid
+        // is available immediately. Register it so quitting the app can still
+        // tear this session down even if its tab was never closed.
+        shellPID = fresh.process.shellPid
+        shellTTY = ProcessReaper.ttyDevice(forMaster: fresh.process.childfd)
+        ProcessReaper.register(pid: shellPID, ttyDev: shellTTY)
         status = .connected
 
         // Send startup command after a small delay so ssh has time to
@@ -155,6 +168,15 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
 
     func disconnect() {
         guard status == .connecting || status == .connected else { return }
+        let (pid, tty) = (shellPID, shellTTY)
+        shellPID = 0
+        shellTTY = -1
+        // Take the process tree down before tearing the pty down.
+        // LocalProcess.terminate() only sends SIGTERM to the shell itself,
+        // which an interactive zsh ignores, and never touches the jobs the
+        // shell started — they sit in their own process groups and used to
+        // survive the tab, still holding their ports.
+        if pid > 0 { ProcessReaper.reap(root: pid, ttyDev: tty) }
         terminalView.terminate()
         // LocalProcess.terminate() cancels its own DispatchSource childMonitor,
         // so the delegate `processTerminated` never fires for a user-initiated
@@ -173,7 +195,15 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
     nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
 
     nonisolated func processTerminated(source: TerminalView, exitCode: Int32?) {
-        Task { @MainActor in self.status = .exited(exitCode) }
+        Task { @MainActor in
+            // The shell exited on its own (`exit`, Ctrl-D, a crash). Its jobs
+            // may outlive it, so sweep the tree here too, not just on close.
+            let (pid, tty) = (self.shellPID, self.shellTTY)
+            self.shellPID = 0
+            self.shellTTY = -1
+            if pid > 0 { ProcessReaper.reap(root: pid, ttyDev: tty) }
+            self.status = .exited(exitCode)
+        }
     }
 }
 

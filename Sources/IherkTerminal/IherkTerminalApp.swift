@@ -133,6 +133,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Hang up every live session before the app image goes away. Nothing
+    /// else will: the shells are our children, and whatever they started
+    /// (dev servers holding ports, watchers) would otherwise be reparented to
+    /// launchd and keep running with no terminal left to reach them from.
+    /// This blocks briefly on purpose — there is no later run-loop turn.
+    func applicationWillTerminate(_ notification: Notification) {
+        ProcessReaper.reapAllNow()
+    }
 }
 
 /// Dispatches a standard `NSTextFinder.Action` to the current first
