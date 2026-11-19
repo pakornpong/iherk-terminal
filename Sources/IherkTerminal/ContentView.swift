@@ -126,10 +126,14 @@ struct ContentView: View {
 
     // MARK: Sidebar
 
+    // A `List` rather than `ScrollView + LazyVStack`: in a NavigationSplitView
+    // sidebar the hand-rolled stack got the titlebar's safe-area inset applied
+    // twice when drawing but once when laying out, so every row was painted
+    // ~52pt below the region that actually received hover and clicks — the
+    // pointer sat on one row while the row under it lit up and opened.
     private var sidebar: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
-                sectionHeader("Connections")
+        List {
+            Section {
                 ForEach(store.connections) { c in
                     SidebarRow(
                         title: c.name,
@@ -140,6 +144,9 @@ struct ContentView: View {
                         badge: tabCount(for: c.id) > 0 ? "\(tabCount(for: c.id))" : nil,
                         onOpen: { openNewTab(from: c) }
                     )
+                    .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                     .contextMenu {
                         Button("Open New Tab") { openNewTab(from: c) }
                         Divider()
@@ -152,9 +159,12 @@ struct ContentView: View {
                         NSItemProvider(object: "conn:\(c.id.uuidString)" as NSString)
                     }
                 }
+            } header: {
+                sectionHeader("Connections")
+            }
 
-                if !sessions.savedLayouts.isEmpty {
-                    sectionHeader("Layouts").padding(.top, 8)
+            if !sessions.savedLayouts.isEmpty {
+                Section {
                     ForEach(sessions.savedLayouts) { layout in
                         SidebarRow(
                             title: layout.name,
@@ -166,6 +176,9 @@ struct ContentView: View {
                             badge: nil,
                             onOpen: { openLayout(layout) }
                         )
+                        .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                         .contextMenu {
                             Button("Open") { openLayout(layout) }
                             Button("Rename…") { renamingLayout = layout }
@@ -175,12 +188,12 @@ struct ContentView: View {
                             }
                         }
                     }
+                } header: {
+                    sectionHeader("Layouts")
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 8)
         }
+        .listStyle(.sidebar)
         .navigationTitle("iherk-terminal")
         .toolbar {
             ToolbarItem {
@@ -345,7 +358,7 @@ private struct SidebarRow: View {
                     .foregroundStyle(Color.accentColor)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 2)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
