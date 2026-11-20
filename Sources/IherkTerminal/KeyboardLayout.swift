@@ -5,13 +5,26 @@ import Carbon.HIToolbox
 ///
 /// macOS matches menu key equivalents against the characters the *current*
 /// keyboard layout produces. Under a non-Latin layout (Thai, Russian, Greek,
-/// kana…) ⌘N arrives as ⌘ห and every menu equivalent silently stops working.
-/// This monitor spots such an event, re-labels it with the character the same
+/// kana…) ⌘N arrives as ⌘ื and every menu equivalent silently stops working.
+/// This monitor spots such an event, works out which character the same
 /// physical key would produce on the user's Latin ("ASCII capable") layout and
-/// re-offers it to the menu — so bindings still hit while menu state
-/// (enabled/disabled, highlighting, custom bindings) keeps behaving normally.
+/// fires the matching menu item itself.
+///
+/// The matching is done here rather than by handing a re-labelled event to
+/// `NSMenu.performKeyEquivalent(with:)`: AppKit's own matcher only recognises
+/// a synthesised event when its characters are *lower*case, and it then
+/// ignores the ⇧ in the event's flags — so ⌘⇧D picked "Split Right" (⌘D)
+/// and ⌘⇧S matched nothing at all. Comparing against each item's
+/// `keyEquivalent` / `keyEquivalentModifierMask` keeps ⇧-carrying bindings
+/// distinct while menu state (enabled/disabled, custom bindings) still rules.
 enum LayoutAgnosticShortcuts {
     private static var monitor: Any?
+
+    /// The modifiers a key equivalent can be built from. `modifierFlags`
+    /// also carries device-dependent and caps-lock/fn bits, which never take
+    /// part in matching.
+    private static let relevantMask: NSEvent.ModifierFlags =
+        [.command, .shift, .option, .control]
 
     static func install() {
         guard monitor == nil else { return }
@@ -30,29 +43,69 @@ enum LayoutAgnosticShortcuts {
         // Only ⌘-based equivalents: bare ⌃-combinations belong to the shell
         // and unmodified keys are ordinary typing.
         guard event.modifierFlags.contains(.command) else { return false }
-        guard let latin = latinCharacter(for: event.keyCode) else { return false }
+        guard let plain = latinCharacter(for: event.keyCode, shifted: false) else { return false }
+        let shifted = latinCharacter(for: event.keyCode, shifted: true) ?? plain
+
+        let flags = event.modifierFlags.intersection(relevantMask)
 
         // A Latin layout is already active — leave AppKit's normal path alone.
-        let typed = (event.charactersIgnoringModifiers ?? "").lowercased()
-        guard typed != latin else { return false }
+        // With ⇧ held the event reports the shifted form ("D", "?"), so that
+        // is what the comparison has to be made against.
+        let expected = flags.contains(.shift) ? shifted : plain
+        let typed = event.charactersIgnoringModifiers ?? ""
+        guard typed.lowercased() != expected.lowercased() else { return false }
 
-        // AppKit reports the shifted form for shift-carrying equivalents, and
-        // NSMenu's matching relies on that, so mirror it here.
-        let replacement = event.modifierFlags.contains(.shift) ? latin.uppercased() : latin
-        guard let translated = NSEvent.keyEvent(
-            with: .keyDown,
-            location: event.locationInWindow,
-            modifierFlags: event.modifierFlags,
-            timestamp: event.timestamp,
-            windowNumber: event.windowNumber,
-            context: nil,
-            characters: replacement,
-            charactersIgnoringModifiers: replacement,
-            isARepeat: event.isARepeat,
-            keyCode: event.keyCode
-        ) else { return false }
+        guard let menu = NSApp.mainMenu,
+              let hit = locate(in: menu, plain: plain, shifted: shifted, flags: flags)
+        else { return false }
 
-        return NSApp.mainMenu?.performKeyEquivalent(with: translated) ?? false
+        hit.menu.performActionForItem(at: hit.index)
+        return true
+    }
+
+    // MARK: Menu matching
+
+    /// The enabled menu item bound to this physical key with these modifiers.
+    private static func locate(
+        in menu: NSMenu,
+        plain: String,
+        shifted: String,
+        flags: NSEvent.ModifierFlags
+    ) -> (menu: NSMenu, index: Int)? {
+        // What the user pressed, expressed the way menu items store it. The
+        // second form covers equivalents typed on a shifted key — ⌘? lives in
+        // the menu as "?" with ⇧ *absent* from its mask.
+        var wanted: [(key: String, mask: NSEvent.ModifierFlags)] = [(plain, flags)]
+        if flags.contains(.shift), shifted.lowercased() != plain.lowercased() {
+            wanted.append((shifted, flags.subtracting(.shift)))
+        }
+
+        // Validation (enabled/disabled) is only up to date after `update()`.
+        menu.update()
+
+        for (index, item) in menu.items.enumerated() {
+            if !item.keyEquivalent.isEmpty, item.isEnabled {
+                var key = item.keyEquivalent
+                var mask = item.keyEquivalentModifierMask.intersection(relevantMask)
+                // An uppercase key equivalent carries its own ⇧.
+                if key != key.lowercased() {
+                    key = key.lowercased()
+                    mask.insert(.shift)
+                }
+                for candidate in wanted
+                where candidate.key.lowercased() == key && candidate.mask == mask {
+                    return (menu, index)
+                }
+            }
+
+            // The Services menu is populated by the system and can be slow to
+            // validate; nothing in it is reachable by a key equivalent here.
+            if let submenu = item.submenu, submenu !== NSApp.servicesMenu,
+               let hit = locate(in: submenu, plain: plain, shifted: shifted, flags: flags) {
+                return hit
+            }
+        }
+        return nil
     }
 
     // MARK: Physical key → Latin character
@@ -74,13 +127,17 @@ enum LayoutAgnosticShortcuts {
     }
 
     /// The character the given physical key types on the Latin layout — `n`
-    /// for the key that produces `ห` under Thai.
-    private static func latinCharacter(for keyCode: UInt16) -> String? {
-        guard let layout = asciiLayoutData else { return ansiFallback[keyCode] }
+    /// for the key that produces `ื` under Thai, `?` for ⇧ plus the key that
+    /// produces `ฃ`.
+    private static func latinCharacter(for keyCode: UInt16, shifted: Bool) -> String? {
+        guard let layout = asciiLayoutData else { return fallback(keyCode, shifted: shifted) }
 
         var deadKeyState: UInt32 = 0
         var chars = [UniChar](repeating: 0, count: 4)
         var count = 0
+        // UCKeyTranslate wants the classic modifier word shifted down a byte;
+        // `shiftKey` (1 << 9) therefore becomes 2.
+        let modifiers = UInt32(shifted ? (shiftKey >> 8) : 0)
         let status = layout.withUnsafeBytes { raw -> OSStatus in
             guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else {
                 return OSStatus(-50)  // paramErr
@@ -89,7 +146,7 @@ enum LayoutAgnosticShortcuts {
                 ptr,
                 keyCode,
                 UInt16(kUCKeyActionDown),
-                0,  // no modifiers: we want the plain, unshifted character
+                modifiers,
                 UInt32(LMGetKbdType()),
                 OptionBits(kUCKeyTranslateNoDeadKeysMask),
                 &deadKeyState,
@@ -98,15 +155,21 @@ enum LayoutAgnosticShortcuts {
                 &chars
             )
         }
-        guard status == noErr, count > 0 else { return ansiFallback[keyCode] }
+        guard status == noErr, count > 0 else { return fallback(keyCode, shifted: shifted) }
 
-        let translated = String(utf16CodeUnits: chars, count: count).lowercased()
-        return translated.isEmpty ? ansiFallback[keyCode] : translated
+        let translated = String(utf16CodeUnits: chars, count: count)
+        return translated.isEmpty ? fallback(keyCode, shifted: shifted) : translated
     }
 
     /// Used when the layout data can't be read (e.g. an input method with no
     /// ASCII-capable sibling). Virtual key codes are positional, so the US
     /// ANSI mapping is a safe approximation.
+    private static func fallback(_ keyCode: UInt16, shifted: Bool) -> String? {
+        guard let base = ansiFallback[keyCode] else { return nil }
+        guard shifted else { return base }
+        return ansiShifted[keyCode] ?? base.uppercased()
+    }
+
     private static let ansiFallback: [UInt16: String] = [
         UInt16(kVK_ANSI_A): "a", UInt16(kVK_ANSI_B): "b", UInt16(kVK_ANSI_C): "c",
         UInt16(kVK_ANSI_D): "d", UInt16(kVK_ANSI_E): "e", UInt16(kVK_ANSI_F): "f",
@@ -127,5 +190,18 @@ enum LayoutAgnosticShortcuts {
         UInt16(kVK_ANSI_Quote): "'", UInt16(kVK_ANSI_Comma): ",",
         UInt16(kVK_ANSI_Period): ".", UInt16(kVK_ANSI_Slash): "/",
         UInt16(kVK_ANSI_Grave): "`"
+    ]
+
+    private static let ansiShifted: [UInt16: String] = [
+        UInt16(kVK_ANSI_1): "!", UInt16(kVK_ANSI_2): "@", UInt16(kVK_ANSI_3): "#",
+        UInt16(kVK_ANSI_4): "$", UInt16(kVK_ANSI_5): "%", UInt16(kVK_ANSI_6): "^",
+        UInt16(kVK_ANSI_7): "&", UInt16(kVK_ANSI_8): "*", UInt16(kVK_ANSI_9): "(",
+        UInt16(kVK_ANSI_0): ")",
+        UInt16(kVK_ANSI_Minus): "_", UInt16(kVK_ANSI_Equal): "+",
+        UInt16(kVK_ANSI_LeftBracket): "{", UInt16(kVK_ANSI_RightBracket): "}",
+        UInt16(kVK_ANSI_Backslash): "|", UInt16(kVK_ANSI_Semicolon): ":",
+        UInt16(kVK_ANSI_Quote): "\"", UInt16(kVK_ANSI_Comma): "<",
+        UInt16(kVK_ANSI_Period): ">", UInt16(kVK_ANSI_Slash): "?",
+        UInt16(kVK_ANSI_Grave): "~"
     ]
 }
