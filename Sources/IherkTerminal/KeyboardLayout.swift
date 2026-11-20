@@ -1,22 +1,29 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Makes the app's ⌘-shortcuts fire whatever input source is active.
+/// Keeps the keyboard working whatever input source is active — both the
+/// app's ⌘-shortcuts and the terminal's ⌃-sequences.
 ///
 /// macOS matches menu key equivalents against the characters the *current*
 /// keyboard layout produces. Under a non-Latin layout (Thai, Russian, Greek,
-/// kana…) ⌘N arrives as ⌘ื and every menu equivalent silently stops working.
-/// This monitor spots such an event, works out which character the same
-/// physical key would produce on the user's Latin ("ASCII capable") layout and
-/// fires the matching menu item itself.
+/// kana…) ⌘N arrives as ⌘ื and menu equivalents stop working.
 ///
-/// The matching is done here rather than by handing a re-labelled event to
-/// `NSMenu.performKeyEquivalent(with:)`: AppKit's own matcher only recognises
-/// a synthesised event when its characters are *lower*case, and it then
-/// ignores the ⇧ in the event's flags — so ⌘⇧D picked "Split Right" (⌘D)
-/// and ⌘⇧S matched nothing at all. Comparing against each item's
-/// `keyEquivalent` / `keyEquivalentModifierMask` keeps ⇧-carrying bindings
-/// distinct while menu state (enabled/disabled, custom bindings) still rules.
+/// Matching here is done on the **physical key** alone: the event's
+/// characters are never consulted, only its `keyCode`, which is positional
+/// and therefore identical under every layout. The key code is turned into
+/// the character it would type on the user's Latin ("ASCII capable") layout
+/// and compared against each menu item's `keyEquivalent` /
+/// `keyEquivalentModifierMask`.
+///
+/// Handing a re-labelled event to `NSMenu.performKeyEquivalent(with:)`
+/// instead does not work: AppKit's matcher ignores a synthesised event whose
+/// characters are uppercase, and given the lowercase form it drops the ⇧ in
+/// the flags — ⌘⇧D then fires "Split Right" (⌘D). Comparing the items
+/// ourselves keeps ⇧-carrying bindings distinct while menu state
+/// (enabled/disabled, custom bindings) still rules.
+///
+/// ⌃-sequences are the shell's business rather than the menu's, so those are
+/// repaired by handing the event on re-labelled — see `latinisedForControl`.
 enum LayoutAgnosticShortcuts {
     private static var monitor: Any?
 
@@ -29,7 +36,10 @@ enum LayoutAgnosticShortcuts {
     static func install() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            handle(event) ? nil : event
+            if handle(event) { return nil }
+            // SwiftTerm's `keyDown` is not `open`, so the control-key repair
+            // is done by substituting the event the monitor hands back.
+            return latinisedForControl(event) ?? event
         }
         NotificationCenter.default.addObserver(
             forName: NSTextInputContext.keyboardSelectionDidChangeNotification,
@@ -48,19 +58,59 @@ enum LayoutAgnosticShortcuts {
 
         let flags = event.modifierFlags.intersection(relevantMask)
 
-        // A Latin layout is already active — leave AppKit's normal path alone.
-        // With ⇧ held the event reports the shifted form ("D", "?"), so that
-        // is what the comparison has to be made against.
-        let expected = flags.contains(.shift) ? shifted : plain
-        let typed = event.charactersIgnoringModifiers ?? ""
-        guard typed.lowercased() != expected.lowercased() else { return false }
-
         guard let menu = NSApp.mainMenu,
               let hit = locate(in: menu, plain: plain, shifted: shifted, flags: flags)
         else { return false }
 
+        // Holding the combination down must not fire the item over and over,
+        // but the keystroke still belongs to the menu rather than the shell.
+        guard !event.isARepeat else { return true }
+
         hit.menu.performActionForItem(at: hit.index)
         return true
+    }
+
+    // MARK: Control keys
+
+    /// A copy of `event` re-labelled with the character its physical key
+    /// would produce on the Latin layout, or `nil` when the event needs no
+    /// help.
+    ///
+    /// SwiftTerm turns ⌃-combinations into control bytes by inspecting the
+    /// event's characters, and gives up on anything that is not a single
+    /// ASCII byte (`applyControlToEventCharacters`). Under Thai the C key
+    /// reports "แ" — three UTF-8 bytes — so ⌃C sent *nothing at all* to the
+    /// shell and there was no way to interrupt a running command.
+    private static func latinisedForControl(_ event: NSEvent) -> NSEvent? {
+        let flags = event.modifierFlags
+        guard flags.contains(.control), !flags.contains(.command) else { return nil }
+
+        // A layout that already types ASCII needs no translating; leaving
+        // those events untouched keeps SwiftTerm's own handling authoritative.
+        if let first = (event.charactersIgnoringModifiers ?? "").unicodeScalars.first,
+           first.isASCII { return nil }
+
+        // Arrow and other function keys report private-use scalars that are
+        // not ASCII either, so the result has to be checked, not assumed.
+        guard let latin = latinCharacter(for: event.keyCode, shifted: flags.contains(.shift)),
+              latin.unicodeScalars.count == 1,
+              let scalar = latin.unicodeScalars.first,
+              scalar.isASCII
+        else { return nil }
+
+
+        return NSEvent.keyEvent(
+            with: event.type,
+            location: event.locationInWindow,
+            modifierFlags: flags,
+            timestamp: event.timestamp,
+            windowNumber: event.windowNumber,
+            context: nil,
+            characters: latin,
+            charactersIgnoringModifiers: latin,
+            isARepeat: event.isARepeat,
+            keyCode: event.keyCode
+        )
     }
 
     // MARK: Menu matching
