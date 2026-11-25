@@ -22,8 +22,8 @@ import Carbon.HIToolbox
 /// ourselves keeps ⇧-carrying bindings distinct while menu state
 /// (enabled/disabled, custom bindings) still rules.
 ///
-/// ⌃-sequences are the shell's business rather than the menu's, so those are
-/// repaired by handing the event on re-labelled — see `latinisedForControl`.
+/// ⌃-sequences are the shell's business rather than the menu's, and the
+/// terminal view puts those on the pty itself — see `controlBytes(for:)`.
 enum LayoutAgnosticShortcuts {
     private static var monitor: Any?
 
@@ -36,10 +36,7 @@ enum LayoutAgnosticShortcuts {
     static func install() {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if handle(event) { return nil }
-            // SwiftTerm's `keyDown` is not `open`, so the control-key repair
-            // is done by substituting the event the monitor hands back.
-            return latinisedForControl(event) ?? event
+            handle(event) ? nil : event
         }
         NotificationCenter.default.addObserver(
             forName: NSTextInputContext.keyboardSelectionDidChangeNotification,
@@ -72,45 +69,57 @@ enum LayoutAgnosticShortcuts {
 
     // MARK: Control keys
 
-    /// A copy of `event` re-labelled with the character its physical key
-    /// would produce on the Latin layout, or `nil` when the event needs no
-    /// help.
+    /// The byte a ⌃-combination should put on the pty, worked out from the
+    /// **physical** key, or `nil` to leave the event to SwiftTerm.
     ///
-    /// SwiftTerm turns ⌃-combinations into control bytes by inspecting the
-    /// event's characters, and gives up on anything that is not a single
-    /// ASCII byte (`applyControlToEventCharacters`). Under Thai the C key
-    /// reports "แ" — three UTF-8 bytes — so ⌃C sent *nothing at all* to the
-    /// shell and there was no way to interrupt a running command.
-    private static func latinisedForControl(_ event: NSEvent) -> NSEvent? {
+    /// SwiftTerm builds control bytes from the event's characters and gives
+    /// up on anything that is not a single ASCII byte
+    /// (`applyControlToEventCharacters`). Under Thai the C key reports "แ" —
+    /// three UTF-8 bytes — so ⌃C put *nothing* on the pty and a running
+    /// command could not be interrupted.
+    ///
+    /// Only that broken case is taken over. A layout that types ASCII is left
+    /// alone so SwiftTerm keeps owning ⌃-arrows, the kitty keyboard protocol
+    /// and everything else it handles.
+    static func controlBytes(for event: NSEvent) -> [UInt8]? {
         let flags = event.modifierFlags
-        guard flags.contains(.control), !flags.contains(.command) else { return nil }
+        guard flags.contains(.control),
+              !flags.contains(.command),
+              !flags.contains(.option)
+        else { return nil }
 
-        // A layout that already types ASCII needs no translating; leaving
-        // those events untouched keeps SwiftTerm's own handling authoritative.
-        if let first = (event.charactersIgnoringModifiers ?? "").unicodeScalars.first,
-           first.isASCII { return nil }
+        guard let typed = (event.charactersIgnoringModifiers ?? "").unicodeScalars.first,
+              !typed.isASCII
+        else { return nil }
+        // Arrows and function keys report private-use scalars, which are not
+        // ASCII either; those are SwiftTerm's.
+        guard !(0xF700...0xF8FF).contains(typed.value) else { return nil }
 
-        // Arrow and other function keys report private-use scalars that are
-        // not ASCII either, so the result has to be checked, not assumed.
         guard let latin = latinCharacter(for: event.keyCode, shifted: flags.contains(.shift)),
-              latin.unicodeScalars.count == 1,
+              let byte = controlByte(for: latin)
+        else { return nil }
+        return [byte]
+    }
+
+    /// SwiftTerm's own mapping, driven by the physical key rather than by
+    /// whatever the active layout happened to type.
+    private static func controlByte(for latin: String) -> UInt8? {
+        guard latin.unicodeScalars.count == 1,
               let scalar = latin.unicodeScalars.first,
               scalar.isASCII
         else { return nil }
 
-
-        return NSEvent.keyEvent(
-            with: event.type,
-            location: event.locationInWindow,
-            modifierFlags: flags,
-            timestamp: event.timestamp,
-            windowNumber: event.windowNumber,
-            context: nil,
-            characters: latin,
-            charactersIgnoringModifiers: latin,
-            isARepeat: event.isARepeat,
-            keyCode: event.keyCode
-        )
+        switch Character(scalar) {
+        case let c where ("A"..."Z").contains(c): return c.asciiValue! - 0x40
+        case let c where ("a"..."z").contains(c): return c.asciiValue! - 0x60
+        case "\\": return 0x1c
+        case "_":  return 0x1f
+        case "]":  return 0x1d
+        case "[":  return 0x1b
+        case "^", "6": return 0x1e
+        case " ":  return 0
+        default:   return nil
+        }
     }
 
     // MARK: Menu matching
