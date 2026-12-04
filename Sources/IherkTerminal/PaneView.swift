@@ -70,6 +70,7 @@ private struct LeafPaneView: View {
     let isFocused: Bool
     @EnvironmentObject var sessions: SessionStore
     @EnvironmentObject var connections: ConnectionStore
+    @EnvironmentObject var accessibility: AccessibilityStore
 
     @State private var isTargeted = false
     @State private var hoverQuadrant: DropQuadrant?
@@ -85,7 +86,12 @@ private struct LeafPaneView: View {
                 }
             }
         }
-        .onAppear { installDropCallbacks() }
+        .onAppear {
+            installDropCallbacks()
+            syncAccessibility()
+        }
+        .onChange(of: accessibility.grants) { _, _ in syncAccessibility() }
+        .onChange(of: currentConnection) { _, _ in syncAccessibility() }
         .sheet(isPresented: $editingStartupCommand) {
             StartupCommandEditor(
                 initial: sessions.tab(id: tabID)?.paneStartupOverrides[sessionID]
@@ -106,6 +112,33 @@ private struct LeafPaneView: View {
         connections.connections.first { c in
             sessions.controller(for: sessionID)?.connectionID == c.id
         }
+    }
+
+    /// Whether this pane answers accessibility clients. Only ever true for a
+    /// local shell the user turned on by hand.
+    private var isAccessibilityEnabled: Bool {
+        currentConnection?.kind == .local && accessibility.isEnabled(sessionID)
+    }
+
+    /// Push the pane's identity and its grant down to the terminal view. The
+    /// view is rebuilt on every connect, so this runs on appear and whenever
+    /// the grant or the connection behind the pane changes.
+    private func syncAccessibility() {
+        guard let controller = sessions.controller(for: sessionID),
+              let connection = currentConnection else { return }
+        controller.configureAccessibility(
+            connection: connection,
+            optedIn: accessibility.isEnabled(sessionID)
+        )
+    }
+
+    private func setAccessibilityEnabled(_ enabled: Bool) {
+        // Guarded here as well as in the gate: an SSH pane must not even be
+        // able to hold a grant, so a connection swapped under the pane cannot
+        // inherit one.
+        guard let connection = currentConnection, connection.kind == .local else { return }
+        accessibility.setEnabled(enabled, for: sessionID, label: connection.name)
+        syncAccessibility()
     }
 
     private func installDropCallbacks() {
@@ -177,6 +210,14 @@ private struct LeafPaneView: View {
                 .font(.system(size: 11, weight: isFocused ? .semibold : .regular))
                 .lineLimit(1)
                 .foregroundStyle(isFocused ? Color.primary : Color.secondary)
+            if isAccessibilityEnabled {
+                // Always visible while the grant is live, so the pane can
+                // never be readable by automation without the user seeing it.
+                Image(systemName: "figure.wave.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tint)
+                    .help("Accessibility access is on for this pane — clients can read the visible text and put draft text at the prompt.")
+            }
             Spacer(minLength: 4)
             CloseButton {
                 sessions.closePane(inTab: tabID, sessionID: sessionID)
@@ -201,6 +242,16 @@ private struct LeafPaneView: View {
         }
         .contextMenu {
             Button("Set Startup Command…") { editingStartupCommand = true }
+            if currentConnection?.kind == .local {
+                Divider()
+                Toggle(
+                    "Allow Accessibility Access",
+                    isOn: Binding(
+                        get: { accessibility.isEnabled(sessionID) },
+                        set: { setAccessibilityEnabled($0) }
+                    )
+                )
+            }
             Divider()
             Button("Close Pane", role: .destructive) {
                 sessions.closePane(inTab: tabID, sessionID: sessionID)

@@ -8,6 +8,7 @@ struct IherkTerminalApp: App {
     @StateObject private var sessions = SessionStore()
     @StateObject private var snippets = SnippetStore()
     @StateObject private var shortcuts = ShortcutStore()
+    @StateObject private var accessibility = AccessibilityStore()
 
     var body: some Scene {
         WindowGroup("iherk-terminal") {
@@ -16,6 +17,7 @@ struct IherkTerminalApp: App {
                 .environmentObject(sessions)
                 .environmentObject(snippets)
                 .environmentObject(shortcuts)
+                .environmentObject(accessibility)
                 .frame(minWidth: 900, minHeight: 560)
         }
         .windowStyle(.titleBar)
@@ -90,6 +92,7 @@ struct IherkTerminalApp: App {
         Settings {
             SettingsView()
                 .environmentObject(shortcuts)
+                .environmentObject(accessibility)
         }
     }
 }

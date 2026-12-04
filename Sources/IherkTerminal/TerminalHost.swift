@@ -38,6 +38,13 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
     /// Signature: `(hoverPointOrNil, viewSize)`.
     var onPaneDragHover: ((CGPoint?, CGSize) -> Void)?
 
+    /// Whether the user has turned the accessibility surface on for this pane.
+    /// Off until they do, and only ever consulted for local shells — see
+    /// `PaneAccessibility`.
+    private var accessibilityOptIn = false
+    private var isLocalShell = false
+    private var paneTitle = ""
+
     init(id: UUID = UUID(), connectionID: UUID) {
         self.id = id
         self.connectionID = connectionID
@@ -90,6 +97,39 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
             let sz = CGSize(width: size.width, height: size.height)
             Task { @MainActor in self?.onPaneDragHover?(cg, sz) }
         }
+        // Draft text from the accessibility surface takes the same path as a
+        // dropped file path: typed at the prompt, never submitted. Routing it
+        // through the controller means the session's own view of "connected"
+        // has the last word.
+        terminalView.accessibilityDraftInsert = { [weak self] text in
+            Task { @MainActor in
+                guard let self, self.status == .connected else { return }
+                self.terminalView.process.send(data: Array(text.utf8)[...])
+            }
+        }
+        pushAccessibilityDescriptor()
+    }
+
+    // MARK: Accessibility
+
+    /// Re-state who this pane is and whether the user has opted it in. Called
+    /// whenever either could have changed — the view is rebuilt on every
+    /// connect, so the descriptor has to be pushed again each time.
+    func configureAccessibility(connection: Connection, optedIn: Bool) {
+        isLocalShell = connection.kind == .local
+        paneTitle = connection.name
+        accessibilityOptIn = optedIn
+        pushAccessibilityDescriptor()
+    }
+
+    private func pushAccessibilityDescriptor() {
+        terminalView.accessibilityDescriptor = PaneAccessibilityDescriptor(
+            sessionID: id,
+            isLocalShell: isLocalShell,
+            paneTitle: paneTitle,
+            isConnected: status == .connected,
+            isOptedIn: accessibilityOptIn
+        )
     }
 
     /// Type the dropped files' paths at the shell prompt (shell-quoted,
@@ -150,6 +190,7 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
         shellTTY = ProcessReaper.ttyDevice(forMaster: fresh.process.childfd)
         ProcessReaper.register(pid: shellPID, ttyDev: shellTTY)
         status = .connected
+        pushAccessibilityDescriptor()
 
         // Send startup command after a small delay so ssh has time to
         // authenticate and open the shell. Runs on the main queue; if the
@@ -182,6 +223,7 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
         // so the delegate `processTerminated` never fires for a user-initiated
         // disconnect. Transition explicitly.
         status = .exited(nil)
+        pushAccessibilityDescriptor()
     }
 
     // MARK: LocalProcessTerminalViewDelegate
@@ -203,6 +245,7 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
             self.shellTTY = -1
             if pid > 0 { ProcessReaper.reap(root: pid, ttyDev: tty) }
             self.status = .exited(exitCode)
+            self.pushAccessibilityDescriptor()
         }
     }
 }

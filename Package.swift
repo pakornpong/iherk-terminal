@@ -18,6 +18,11 @@ let package = Package(
             ],
             path: "Sources/IherkTerminal",
             resources: [.process("Resources")]
+        ),
+        .testTarget(
+            name: "IherkTerminalTests",
+            dependencies: ["IherkTerminal"],
+            path: "Tests/IherkTerminalTests"
         )
     ]
 )

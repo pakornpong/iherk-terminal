@@ -11,6 +11,7 @@ struct ContentView: View {
     @State private var showingSnippets: Bool = false
     @State private var newLocalConnection = false
     @EnvironmentObject var snippets: SnippetStore
+    @EnvironmentObject var accessibility: AccessibilityStore
 
     struct SavingLayoutContext: Identifiable {
         let id: UUID  // the tab id to snapshot
@@ -41,6 +42,9 @@ struct ContentView: View {
         .navigationSubtitle(subtitle)
         .task {
             sessions.restore(using: store.connections)
+            // Grants belong to panes; drop the ones whose pane did not come
+            // back so Settings lists only what is really exposed.
+            accessibility.prune(keeping: Set(sessions.tabs.flatMap(\.root.allLeafIDs)))
             if selectedTab == nil {
                 selectedTab = sessions.tabs.last?.id
             }
