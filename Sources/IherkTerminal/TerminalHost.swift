@@ -38,6 +38,10 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
     /// Signature: `(hoverPointOrNil, viewSize)`.
     var onPaneDragHover: ((CGPoint?, CGSize) -> Void)?
 
+    /// Called when the user clicks this session's terminal. The pane uses it
+    /// to make itself the app's focused pane.
+    var onPaneFocusRequested: (() -> Void)?
+
     /// Whether the user has turned the accessibility surface on for this pane.
     /// Off until they do, and only ever consulted for local shells — see
     /// `PaneAccessibility`.
@@ -91,6 +95,9 @@ final class SessionController: NSObject, ObservableObject, LocalProcessTerminalV
         }
         terminalView.onDropFiles = { [weak self] urls in
             Task { @MainActor in self?.insertFilePaths(urls) }
+        }
+        terminalView.onFocusRequested = { [weak self] in
+            Task { @MainActor in self?.onPaneFocusRequested?() }
         }
         terminalView.onDragHover = { [weak self] point, size in
             let cg = point.map { CGPoint(x: $0.x, y: $0.y) }

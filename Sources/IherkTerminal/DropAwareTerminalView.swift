@@ -33,6 +33,31 @@ final class DropAwareTerminalView: LocalProcessTerminalView {
         ])
     }
 
+    // MARK: Focus
+
+    /// Called when the user picks this pane. The terminal body is an `NSView`,
+    /// so a click inside it is consumed down here and never reaches the
+    /// SwiftUI tap gesture wrapping the pane — this report is the only way the
+    /// app learns that its focused pane should move.
+    var onFocusRequested: (() -> Void)?
+
+    /// A click picks the pane in both senses that matter: the keyboard moves
+    /// here, and the app is told to move the focus it draws the border from
+    /// and sends snippets to. Reporting unconditionally covers the case where
+    /// this pane already holds the keyboard but the app's focus sits on
+    /// another one — a header click leaves things exactly that way.
+    ///
+    /// `becomeFirstResponder` would be the natural place for the report, but
+    /// SwiftTerm declares it `public` rather than `open`, so it cannot be
+    /// overridden from here.
+    override func mouseDown(with event: NSEvent) {
+        if window?.firstResponder !== self {
+            window?.makeFirstResponder(self)
+        }
+        onFocusRequested?()
+        super.mouseDown(with: event)
+    }
+
     // MARK: Keyboard
 
     /// True when this view (or something inside it) holds first responder.

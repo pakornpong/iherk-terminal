@@ -87,8 +87,11 @@ private struct LeafPaneView: View {
             }
         }
         .onAppear {
-            installDropCallbacks()
+            installPaneCallbacks()
             syncAccessibility()
+        }
+        .onChange(of: isFocused) { _, focused in
+            if focused { takeKeyboardFocus() }
         }
         .onChange(of: accessibility.grants) { _, _ in syncAccessibility() }
         .onChange(of: currentConnection) { _, _ in syncAccessibility() }
@@ -106,6 +109,19 @@ private struct LeafPaneView: View {
                 }
             )
         }
+    }
+
+    /// Put the keyboard on this pane now that the app calls it focused, so a
+    /// header click moves where typing goes as well as the border. Only ever
+    /// takes first responder off another pane — a sheet, the find bar or any
+    /// other control keeps it.
+    private func takeKeyboardFocus() {
+        guard let view = sessions.controller(for: sessionID)?.terminalView,
+              let window = view.window,
+              window.firstResponder !== view else { return }
+        let holder = window.firstResponder
+        guard holder == nil || holder is DropAwareTerminalView || holder === window else { return }
+        window.makeFirstResponder(view)
     }
 
     private var currentConnection: Connection? {
@@ -141,12 +157,17 @@ private struct LeafPaneView: View {
         syncAccessibility()
     }
 
-    private func installDropCallbacks() {
+    private func installPaneCallbacks() {
         guard let controller = sessions.controller(for: sessionID) else {
-            NSLog("iherk[leaf]: installDropCallbacks: no controller for \(sessionID)")
+            NSLog("iherk[leaf]: installPaneCallbacks: no controller for \(sessionID)")
             return
         }
-        NSLog("iherk[leaf]: installing drop callbacks for \(sessionID)")
+        NSLog("iherk[leaf]: installing pane callbacks for \(sessionID)")
+        // A click in the terminal body is swallowed by the AppKit view, so the
+        // tap gestures below never see it. The view reports it instead.
+        controller.onPaneFocusRequested = {
+            sessions.focusPane(inTab: tabID, sessionID: sessionID)
+        }
         controller.onPaneDrop = { payload, point, size in
             NSLog("iherk[leaf]: onPaneDrop payload=\(payload)")
             let q = DropQuadrant.from(location: point, in: size)
