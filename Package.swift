@@ -8,7 +8,7 @@ let package = Package(
         .executable(name: "IherkTerminal", targets: ["IherkTerminal"])
     ],
     dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.2.0")
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.99.5")
     ],
     targets: [
         .executableTarget(

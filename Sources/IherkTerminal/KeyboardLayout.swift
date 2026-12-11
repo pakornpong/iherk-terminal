@@ -45,8 +45,11 @@ enum LayoutAgnosticShortcuts {
         ) { _ in cachedLayout = nil }
     }
 
-    /// Returns `true` when the event was consumed by a menu item.
+    /// Returns `true` when the event was consumed here — by a menu item, or
+    /// by the focused pane's pty for a ⌃-combination.
     private static func handle(_ event: NSEvent) -> Bool {
+        if deliverControlSequence(event) { return true }
+
         // Only ⌘-based equivalents: bare ⌃-combinations belong to the shell
         // and unmodified keys are ordinary typing.
         guard event.modifierFlags.contains(.command) else { return false }
@@ -68,6 +71,38 @@ enum LayoutAgnosticShortcuts {
     }
 
     // MARK: Control keys
+
+    /// Put a ⌃-combination's byte on the focused pane's pty.
+    ///
+    /// This monitor sees the key before AppKit offers it to the view
+    /// hierarchy as a key equivalent, and that pass used to swallow
+    /// ⌃-combinations before `keyDown` ever ran. Only the case a non-Latin
+    /// layout breaks is taken over — see `controlBytes(for:)`; everything
+    /// else is left to SwiftTerm.
+    ///
+    /// Lives here rather than in `DropAwareTerminalView` because SwiftTerm
+    /// declares `performKeyEquivalent(with:)` `public` rather than `open`,
+    /// so a subclass cannot override it.
+    private static func deliverControlSequence(_ event: NSEvent) -> Bool {
+        guard let bytes = controlBytes(for: event),
+              let pane = focusedPane()
+        else { return false }
+        pane.send(bytes)
+        return true
+    }
+
+    /// The terminal pane holding the keyboard, if any. The first responder is
+    /// the pane's view itself or something inside it, so the search walks up.
+    private static func focusedPane() -> DropAwareTerminalView? {
+        guard let responder = NSApp.keyWindow?.firstResponder else { return nil }
+        if let pane = responder as? DropAwareTerminalView { return pane }
+        var node = (responder as? NSView)?.superview
+        while let current = node {
+            if let pane = current as? DropAwareTerminalView { return pane }
+            node = current.superview
+        }
+        return nil
+    }
 
     /// The byte a ⌃-combination should put on the pty, worked out from the
     /// **physical** key, or `nil` to leave the event to SwiftTerm.

@@ -35,23 +35,8 @@ final class DropAwareTerminalView: LocalProcessTerminalView {
 
     // MARK: Keyboard
 
-    /// ⌃-combinations are offered to the view hierarchy as key equivalents
-    /// before `keyDown` ever runs, and something in that pass swallows them —
-    /// so the control byte is put on the pty from here. Only the case a
-    /// non-Latin layout breaks is taken over; see `controlBytes(for:)`.
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // Every pane in the window is offered the equivalent and the first to
-        // claim it wins, which is not necessarily the focused pane — so only
-        // the pane holding the keyboard may put bytes on its pty.
-        guard isFocusedPane, let bytes = LayoutAgnosticShortcuts.controlBytes(for: event) else {
-            return super.performKeyEquivalent(with: event)
-        }
-        send(bytes)
-        return true
-    }
-
     /// True when this view (or something inside it) holds first responder.
-    private var isFocusedPane: Bool {
+    var isFocusedPane: Bool {
         guard let responder = window?.firstResponder else { return false }
         if responder === self { return true }
         return (responder as? NSView)?.isDescendant(of: self) ?? false
@@ -144,7 +129,7 @@ final class DropAwareTerminalView: LocalProcessTerminalView {
     /// existed.
     private func exposedLines() -> [String]? {
         guard isPaneAccessibilityExposed else { return nil }
-        return AccessibilityScreenText.lines(from: LiveTerminalScreen(terminal: getTerminal()))
+        return AccessibilityScreenText.lines(from: paneAccessibilityScreen())
     }
 
     override func isAccessibilityElement() -> Bool {
@@ -206,7 +191,7 @@ final class DropAwareTerminalView: LocalProcessTerminalView {
     /// meaning; the pane never offers a selection of its own.
     override func accessibilitySelectedTextRange() -> NSRange {
         guard let lines = exposedLines() else { return super.accessibilitySelectedTextRange() }
-        let source = LiveTerminalScreen(terminal: getTerminal())
+        let source = paneAccessibilityScreen()
         let caret = AccessibilityScreenText.caretOffset(in: lines, cursor: source.cursorPosition)
         return NSRange(location: caret, length: 0)
     }
@@ -245,7 +230,7 @@ final class DropAwareTerminalView: LocalProcessTerminalView {
 
     override func accessibilityInsertionPointLineNumber() -> Int {
         guard let lines = exposedLines() else { return super.accessibilityInsertionPointLineNumber() }
-        let source = LiveTerminalScreen(terminal: getTerminal())
+        let source = paneAccessibilityScreen()
         let caret = AccessibilityScreenText.caretOffset(in: lines, cursor: source.cursorPosition)
         return AccessibilityScreenText.lineIndex(forOffset: caret, in: lines)
     }

@@ -14,32 +14,40 @@ struct PaneAccessibilityDescriptor: Equatable {
     var isOptedIn: Bool
 }
 
-/// `TerminalScreenSource` over a live SwiftTerm emulator.
+/// `TerminalScreenSource` over a copy of the pane's visible screen.
 ///
-/// `Terminal.getLine(row:)` is already relative to the top *visible* row, so
-/// rows above the fold are unreachable from here by construction — which is
-/// exactly the guarantee the accessibility surface needs about scrollback.
+/// SwiftTerm hands out a `TerminalContentSnapshot` rather than the live
+/// emulator, and the `.viewport` region is exactly the rows on screen — so
+/// rows above the fold are unreachable from here by construction, which is
+/// the guarantee the accessibility surface needs about scrollback. Cells in a
+/// snapshot carry their whole text, so a grapheme cluster such as a Thai
+/// consonant with its vowel sign survives the read intact.
 struct LiveTerminalScreen: TerminalScreenSource {
-    let terminal: Terminal
+    let snapshot: TerminalContentSnapshot
 
-    var visibleRowCount: Int { terminal.rows }
+    var visibleRowCount: Int { snapshot.rows.count }
 
     func visibleRow(_ index: Int) -> String? {
-        guard index >= 0, index < terminal.rows,
-              let line = terminal.getLine(row: index) else { return nil }
-        return line.translateToString(trimRight: true)
+        guard index >= 0, index < snapshot.rows.count else { return nil }
+        return snapshot.rows[index].text
     }
 
-    /// SwiftTerm reports the cursor relative to the buffer's base row, which
-    /// equals the top visible row unless the user has scrolled back. Scrolled
-    /// back, the cursor is usually off screen anyway and the caret attributes
-    /// are informational only — text insertion goes to the pty, where the
-    /// shell's own cursor decides where characters land.
+    /// The snapshot numbers rows so they survive scrolling; the surface wants
+    /// an index into the visible rows, so the top row's number is the origin.
+    /// Nil once the cursor sits outside the rows that were copied.
     var cursorPosition: (column: Int, row: Int)? {
-        let location = terminal.getCursorLocation()
-        guard location.y >= 0, location.y < terminal.rows else { return nil }
-        return (column: location.x, row: location.y)
+        guard let top = snapshot.rows.first?.absoluteRow else { return nil }
+        let row = snapshot.cursorRow - top
+        guard row >= 0, row < snapshot.rows.count else { return nil }
+        return (column: snapshot.cursorColumn, row: row)
     }
+}
+
+/// What a pane with no terminal session behind it reads as.
+struct EmptyTerminalScreen: TerminalScreenSource {
+    var visibleRowCount: Int { 0 }
+    func visibleRow(_ index: Int) -> String? { nil }
+    var cursorPosition: (column: Int, row: Int)? { nil }
 }
 
 extension DropAwareTerminalView {
@@ -58,8 +66,17 @@ extension DropAwareTerminalView {
             isConnected: descriptor.isConnected && flags != nil,
             isCredentialPrompt: flags.map(SecureInputPolicy.isCredentialPrompt) ?? false,
             isSecureEventInputEnabled: IsSecureEventInputEnabled(),
-            isAlternateScreen: getTerminal().isCurrentBufferAlternate
+            isAlternateScreen: terminalInputStateSnapshot()?.isAlternateBuffer ?? false
         )
+    }
+
+    /// A copy of the visible screen. Empty when no session is attached, so
+    /// every reader below sees an empty pane rather than stale rows.
+    func paneAccessibilityScreen() -> TerminalScreenSource {
+        guard let snapshot = terminalContentSnapshot(region: .viewport) else {
+            return EmptyTerminalScreen()
+        }
+        return LiveTerminalScreen(snapshot: snapshot)
     }
 
     var isPaneAccessibilityExposed: Bool {
@@ -70,7 +87,7 @@ extension DropAwareTerminalView {
     /// are expected to have checked, this is the belt to that braces.
     func paneAccessibilityLines() -> [String] {
         guard isPaneAccessibilityExposed else { return [] }
-        return AccessibilityScreenText.lines(from: LiveTerminalScreen(terminal: getTerminal()))
+        return AccessibilityScreenText.lines(from: paneAccessibilityScreen())
     }
 
     /// Put draft text at the prompt. Returns false — and types nothing — when
